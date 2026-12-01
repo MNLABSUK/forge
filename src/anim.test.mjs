@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { circleKeys, sampleKeys, upsertKey } from './anim.js';
+import { circleKeys, sampleKeys, stretchKeys, upsertKey } from './anim.js';
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -34,6 +34,11 @@ const replaced = upsertKey(keys, 1, {
 });
 assert(replaced.length === keys.length, 'upsert replaces a key at the same time');
 close(sampleKeys(replaced, 1).position[0], 3);
+
+const stretched = stretchKeys(keys, 4, 8);
+close(stretched[0].t, 0);
+close(sampleKeys(stretched, 2).position[0], sampleKeys(keys, 1).position[0], 1e-5);
+close(sampleKeys(stretched, 2).position[2], sampleKeys(keys, 1).position[2], 1e-5);
 
 const spherical = new THREE.Spherical(4.2, 1.05, -0.4);
 const offset = new THREE.Vector3().setFromSpherical(spherical);

@@ -181,13 +181,18 @@ export function glowTexture() {
 }
 
 export function ringTexture() {
-  return makeCanvas(512, 64, (ctx, width, height) => {
-    ctx.clearRect(0, 0, width, height);
-    for (let x = 0; x < width; x += 1) {
-      const n = hash(x, 2);
-      const gap = n > 0.82;
-      ctx.fillStyle = gap ? 'rgba(0,0,0,0)' : `rgba(${210 + n * 30 | 0},${190 + n * 20 | 0},${150 | 0},${0.35 + n * 0.5})`;
-      ctx.fillRect(x, 8, 1, height - 16);
+  // RingGeometry uses a flat UV from the ring centre, so the bands are circles.
+  return makeCanvas(512, 512, (ctx, width) => {
+    const center = width / 2;
+    ctx.clearRect(0, 0, width, width);
+    for (let radius = 150; radius < center; radius += 1) {
+      const n = hash(radius, 5);
+      if (n > 0.84) continue;
+      ctx.beginPath();
+      ctx.arc(center, center, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${210 + (n * 30) | 0},${188 + (n * 24) | 0},148,${0.28 + n * 0.55})`;
+      ctx.lineWidth = n > 0.7 ? 2 : 1;
+      ctx.stroke();
     }
   });
 }

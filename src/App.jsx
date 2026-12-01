@@ -4,6 +4,12 @@ import { StageView } from './stage/StageView.jsx';
 
 export function App() {
   const [tool, setTool] = useState('stage');
+  const [frame, setFrame] = useState(null);
+
+  function useInScale(file) {
+    setFrame({ file, id: Date.now() });
+    setTool('scale');
+  }
 
   return (
     <div className="app">
@@ -22,10 +28,10 @@ export function App() {
         </nav>
       </header>
       <div className="tool" hidden={tool !== 'stage'}>
-        <StageView />
+        <StageView onUseInScale={useInScale} />
       </div>
       <div className="tool" hidden={tool !== 'scale'}>
-        <ScaleView />
+        <ScaleView incoming={frame} />
       </div>
     </div>
   );

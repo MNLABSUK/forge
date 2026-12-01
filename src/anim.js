@@ -68,6 +68,20 @@ export function circleKeys(duration, radius, y, segments = 8, options = {}) {
   return keys;
 }
 
+export function stretchKeys(keys, fromDuration, toDuration) {
+  if (!keys || keys.length === 0 || !(fromDuration > 0)) return keys || [];
+  const scale = toDuration / fromDuration;
+  return keys.map((key) => {
+    if (key.pose.target) {
+      return {
+        t: key.t * scale,
+        pose: { ...key.pose, target: key.pose.target.slice() },
+      };
+    }
+    return { t: key.t * scale, pose: clonePose(key.pose) };
+  });
+}
+
 export function sampleCameraKeys(keys, t) {
   if (!keys || keys.length === 0) return null;
   if (t <= keys[0].t) return { ...keys[0].pose, target: keys[0].pose.target.slice() };

@@ -5,11 +5,13 @@
   "scripts": {
     "dev": "node server.mjs",
     "build": "vite build",
-    "test": "node src/anim.test.mjs"
+    "test": "node src/anim.test.mjs && node src/stage/limb.test.mjs && node src/scale/plan.test.mjs && node src/scale/denoise.test.mjs"
   },
   "dependencies": {
     "@tensorflow/tfjs": "4.11.0",
+    "@upscalerjs/esrgan-medium": "^1.0.0",
     "@upscalerjs/esrgan-slim": "^1.0.0",
+    "mp4-muxer": "^5.2.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "three": "^0.170.0",

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createStage } from './engine.js';
 
 const ASPECTS = ['9:16', '16:9', '1:1'];
+const SHOTS = ['Wide', 'Earth', 'Saturn', 'Planet Nine', 'Limb'];
 
 function degrees(radians) {
   return Math.round((radians * 180) / Math.PI * 10) / 10;
@@ -20,7 +21,7 @@ function downloadBlob(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
-export function StageView() {
+export function StageView({ onUseInScale }) {
   const canvasRef = useRef(null);
   const stageRef = useRef(null);
   const timeRef = useRef(0);
@@ -30,7 +31,9 @@ export function StageView() {
   const [playing, setPlaying] = useState(false);
   const [autoKey, setAutoKey] = useState(true);
   const [aspect, setAspect] = useState('9:16');
-  const [status, setStatus] = useState('Play orbits the planets. Drag to look around, scroll to zoom.');
+  const [quality, setQuality] = useState(720);
+  const [names, setNamesOn] = useState(false);
+  const [status, setStatus] = useState('Play orbits the planets. Pick a shot on the left, then Play.');
   const [exporting, setExporting] = useState(false);
   const autoKeyRef = useRef(true);
   const timeStateRef = useRef(0);
@@ -97,10 +100,41 @@ export function StageView() {
     );
   }
 
+  function runShot(name) {
+    const stage = stageRef.current;
+    if (!stage || exporting) return;
+    setPlaying(false);
+    if (name === 'Wide') {
+      stage.wideShot();
+      setStatus('Wide view. Camera keys cleared.');
+      return;
+    }
+    if (name === 'Limb') {
+      stage.limbShot(duration);
+      setNamesOn(false);
+      seek(0);
+      setStatus('Sun on the limb is keyed. Press Play.');
+      return;
+    }
+    stage.trackShot(name, duration);
+    seek(0);
+    setStatus(`${name} shot is keyed. Press Play.`);
+  }
+
+  function toggleNames() {
+    const next = !names;
+    setNamesOn(next);
+    stageRef.current?.setNames(next);
+    setStatus(next ? 'Names are on.' : 'Names are off.');
+  }
+
   async function exportVideo() {
     const stage = stageRef.current;
     if (!stage || exporting) return;
-    const [width, height] = stage.aspects[aspect];
+    const [baseWidth, baseHeight] = stage.aspects[aspect];
+    const factor = quality === 1080 ? 1.5 : 1;
+    const width = Math.round(baseWidth * factor);
+    const height = Math.round(baseHeight * factor);
     const fps = 24;
     const frames = Math.max(1, Math.round(duration * fps));
     setExporting(true);
@@ -115,13 +149,28 @@ export function StageView() {
         duration,
         onProgress: (done, total) => setStatus(`Rendering ${done} / ${total}`),
       });
-      downloadBlob(blob, `forge-${aspect.replace(':', 'x')}.mp4`);
-      setStatus('Export saved.');
+      downloadBlob(blob, `forge-${aspect.replace(':', 'x')}-${quality}.mp4`);
+      setStatus('MP4 downloaded onto this computer.');
       seek(timeRef.current);
     } catch (error) {
       setStatus(error.message || 'Export failed');
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function useInScale() {
+    const stage = stageRef.current;
+    if (!stage || exporting) return;
+    const [baseWidth, baseHeight] = stage.aspects[aspect];
+    const factor = quality === 1080 ? 1.5 : 1;
+    setStatus('Grabbing this frame…');
+    try {
+      const blob = await stage.captureFrame(Math.round(baseWidth * factor), Math.round(baseHeight * factor));
+      const file = new File([blob], 'forge-frame.png', { type: 'image/png' });
+      onUseInScale?.(file);
+    } catch (error) {
+      setStatus(error.message || 'Could not grab the frame');
     }
   }
 
@@ -135,6 +184,17 @@ export function StageView() {
               {type[0].toUpperCase() + type.slice(1)}
             </button>
           ))}
+        </div>
+        <p className="rail-label">Shots</p>
+        <div className="add-grid shot-grid">
+          {SHOTS.map((name) => (
+            <button key={name} type="button" onClick={() => runShot(name)}>
+              {name}
+            </button>
+          ))}
+          <button type="button" className={names ? 'is-on' : ''} onClick={toggleNames}>
+            Names
+          </button>
         </div>
         <p className="rail-label">Scene</p>
         <ul className="object-list">
@@ -157,7 +217,7 @@ export function StageView() {
 
       <div className="viewport-wrap">
         <canvas ref={canvasRef} className="viewport" />
-        <div className="frame-tag">{aspect}</div>
+        <div className="frame-tag">{aspect} · {quality}p</div>
       </div>
 
       <aside className="inspector">
@@ -260,11 +320,12 @@ export function StageView() {
           <input
             type="number"
             min="1"
-            max="8"
+            max="20"
             step="1"
             value={duration}
             onChange={(event) => {
-              const next = Math.min(8, Math.max(1, Number(event.target.value) || 1));
+              const next = Math.min(20, Math.max(1, Number(event.target.value) || 1));
+              stageRef.current?.setClipDuration(next);
               setDuration(next);
               if (timeRef.current > next) seek(next);
             }}
@@ -280,7 +341,15 @@ export function StageView() {
               {item}
             </button>
           ))}
+          {[720, 1080].map((item) => (
+            <button key={item} type="button" className={item === quality ? 'is-on' : ''} onClick={() => setQuality(item)}>
+              {item}p
+            </button>
+          ))}
         </div>
+        <button type="button" onClick={useInScale} disabled={exporting}>
+          Use in Scale
+        </button>
         <button type="button" className="accent" onClick={exportVideo} disabled={exporting}>
           {exporting ? 'Exporting' : 'Export MP4'}
         </button>

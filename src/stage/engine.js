@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { circleKeys, clonePose, removeKey, sampleCameraKeys, sampleKeys, upsertKey } from '../anim.js';
+import { circleKeys, clonePose, removeKey, sampleCameraKeys, sampleKeys, stretchKeys, upsertKey } from '../anim.js';
+import { encodeMp4 } from './encode.js';
+import { gradeFrame } from './grade.js';
+import { leanFor, limbOffset } from './limb.js';
 import {
   bandTexture,
   cloudTexture,
@@ -62,8 +65,7 @@ function starField() {
   }));
 }
 
-function belt(inner, outer) {
-  const count = 520;
+function belt(inner, outer, color = '#d9d0c4', count = 520) {
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i += 1) {
     const angle = Math.random() * Math.PI * 2;
@@ -75,10 +77,65 @@ function belt(inner, outer) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   return new THREE.Points(geometry, new THREE.PointsMaterial({
-    color: '#d9d0c4',
+    color,
     size: 0.03,
     sizeAttenuation: true,
   }));
+}
+
+function milkyWay() {
+  const count = 2200;
+  const positions = new Float32Array(count * 3);
+  const tilt = 1.05;
+  const cosTilt = Math.cos(tilt);
+  const sinTilt = Math.sin(tilt);
+  for (let i = 0; i < count; i += 1) {
+    const radius = 32 + Math.random() * 14;
+    const theta = Math.random() * Math.PI * 2;
+    const spread = (Math.random() - 0.5) ** 2 * 10 * (Math.random() < 0.5 ? -1 : 1);
+    const x = Math.cos(theta) * radius;
+    const y = spread;
+    const z = Math.sin(theta) * radius;
+    positions[i * 3] = x;
+    positions[i * 3 + 1] = y * cosTilt - z * sinTilt;
+    positions[i * 3 + 2] = y * sinTilt + z * cosTilt;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  return new THREE.Points(geometry, new THREE.PointsMaterial({
+    color: '#c5d0e6',
+    size: 0.028,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.85,
+  }));
+}
+
+function makeLabel(name, radius) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const context = canvas.getContext('2d');
+  context.font = '600 64px Palatino, "Palatino Linotype", Georgia, serif';
+  context.fillStyle = '#f6f1e6';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.shadowColor = 'rgba(0, 0, 0, 0.7)';
+  context.shadowBlur = 16;
+  context.fillText(name, 256, 64);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+  }));
+  const width = Math.max(0.48, radius * 3.6);
+  sprite.scale.set(width, width * 0.25, 1);
+  sprite.position.y = radius * 1.9 + 0.06;
+  sprite.visible = false;
+  sprite.userData.forgeLabel = true;
+  return sprite;
 }
 
 function orbitRing(distance, color) {
@@ -130,11 +187,18 @@ export function createStage(canvas, hooks) {
   controls.maxDistance = 36;
   controls.minDistance = 0.5;
   controls.update();
+  const homeCamera = {
+    radius: controls.getDistance(),
+    phi: controls.getPolarAngle(),
+    theta: controls.getAzimuthalAngle(),
+    target: [controls.target.x, controls.target.y, controls.target.z],
+  };
 
   const rim = new THREE.AmbientLight('#9eb0c8', 0.55);
   const key = new THREE.PointLight('#fff4df', 3.2, 0, 0);
   scene.add(rim, key);
   scene.add(starField());
+  scene.add(milkyWay());
 
   const objects = [];
   const helper = new THREE.BoxHelper(new THREE.Object3D(), '#e0a15a');
@@ -142,6 +206,7 @@ export function createStage(canvas, hooks) {
   scene.add(helper);
 
   let cameraKeys = [];
+  let clipDuration = ORBIT_SECONDS;
   let selectedId = null;
   let raf = 0;
   let exportRenderer = null;
@@ -223,6 +288,10 @@ export function createStage(canvas, hooks) {
     });
     item.root.removeFromParent();
     drop.forEach((entry) => {
+      if (entry.label) {
+        entry.label.material.map?.dispose();
+        entry.label.material.dispose();
+      }
       entry.visual.geometry?.dispose();
       entry.visual.material?.dispose();
       const index = objects.indexOf(entry);
@@ -305,6 +374,107 @@ export function createStage(canvas, hooks) {
     emit();
   }
 
+  function worldTarget(item) {
+    const point = new THREE.Vector3();
+    item.visual.getWorldPosition(point);
+    return [point.x, point.y, point.z];
+  }
+
+  function wideShot() {
+    cameraKeys = [];
+    applyCamera(homeCamera);
+    emit();
+  }
+
+  // Camera keys store OrbitControls spherical values. The target is the body's
+  // world position. No second camera frame is built here.
+  function trackShot(name, duration = ORBIT_SECONDS) {
+    const item = objects.find((entry) => entry.name === name);
+    if (!item) return false;
+    const span = Math.max(1, Number(duration) || ORBIT_SECONDS);
+    const bodyRadius = item.visual.geometry?.parameters?.radius || 0.2;
+    const endRadius = Math.max(0.7, bodyRadius * 5.5);
+    cameraKeys = [];
+    const samples = 9;
+    const keys = [];
+    for (let i = 0; i < samples; i += 1) {
+      const u = i / (samples - 1);
+      applyTime(u * span);
+      keys.push({
+        t: u * span,
+        pose: {
+          radius: 12 + (endRadius - 12) * u,
+          phi: 1.05 + (0.8 - 1.05) * u,
+          theta: 0.35 + 0.55 * u,
+          target: worldTarget(item),
+        },
+      });
+    }
+    cameraKeys = keys;
+    applyTime(0);
+    select(item.id);
+    helper.visible = false;
+    return true;
+  }
+
+  function setNames(visible) {
+    const show = Boolean(visible);
+    for (const entry of objects) {
+      if (entry.label) entry.label.visible = show;
+    }
+    emit();
+  }
+
+  function setClipDuration(next) {
+    const span = Math.max(1, Number(next) || ORBIT_SECONDS);
+    if (Math.abs(span - clipDuration) < 1e-6) return;
+    for (const item of objects) item.keys = stretchKeys(item.keys, clipDuration, span);
+    cameraKeys = stretchKeys(cameraKeys, clipDuration, span);
+    clipDuration = span;
+    emit();
+  }
+
+  // Sun starts hidden behind Planet Nine and rises onto the limb.
+  // Each key is an OrbitControls spherical pose. The offset is not a second camera frame.
+  function limbShot(duration = ORBIT_SECONDS) {
+    const item = objects.find((entry) => entry.name === 'Planet Nine');
+    const sun = objects.find((entry) => entry.name === 'Sun');
+    if (!item || !sun) return false;
+    const span = Math.max(1, Number(duration) || clipDuration);
+    const bodyRadius = item.visual.geometry?.parameters?.radius || 0.18;
+    cameraKeys = [];
+    const samples = 9;
+    const keys = [];
+    for (let i = 0; i < samples; i += 1) {
+      const u = i / (samples - 1);
+      applyTime(u * span);
+      const planet = worldTarget(item);
+      const sunPos = worldTarget(sun);
+      const distance = 1.85 + (1.22 - 1.85) * u;
+      const alpha = Math.asin(Math.min(0.9, bodyRadius / distance));
+      const lean = leanFor(planet, sunPos, distance, alpha * (0.4 + 0.72 * u));
+      const offset = limbOffset(planet, sunPos, distance, lean);
+      const spherical = new THREE.Spherical().setFromVector3(new THREE.Vector3(offset[0], offset[1], offset[2]));
+      keys.push({
+        t: u * span,
+        pose: {
+          radius: spherical.radius,
+          phi: spherical.phi,
+          theta: spherical.theta,
+          target: planet,
+        },
+      });
+    }
+    cameraKeys = keys;
+    applyTime(0);
+    select(item.id);
+    helper.visible = false;
+    for (const entry of objects) {
+      if (entry.label) entry.label.visible = false;
+    }
+    return true;
+  }
+
   function applyTime(time) {
     for (const item of objects) {
       const pose = sampleKeys(item.keys, time) || item.base;
@@ -368,31 +538,31 @@ export function createStage(canvas, hooks) {
     return exportRenderer.domElement;
   }
 
+  function captureFrame(width, height) {
+    const still = renderStill(width, height);
+    return new Promise((resolve, reject) => {
+      still.toBlob((blob) => {
+        if (!blob) reject(new Error('Could not grab the frame'));
+        else resolve(blob);
+      }, 'image/png');
+    });
+  }
+
   async function exportClip({ frames, fps, width, height, duration, onProgress }) {
     holdCamera = true;
+    const graded = document.createElement('canvas');
     try {
-      const jobResponse = await fetch('/api/jobs', { method: 'POST' });
-      if (!jobResponse.ok) throw new Error('Could not start an export job');
-      const job = await jobResponse.json();
-      for (let index = 0; index < frames; index += 1) {
-        const time = Math.min(duration, index / fps);
-        applyTime(time);
-        const still = renderStill(width, height);
-        const blob = await new Promise((resolve) => still.toBlob(resolve, 'image/jpeg', 0.92));
-        const frameResponse = await fetch(`/api/jobs/${job.id}/frames/${index}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'image/jpeg' },
-          body: blob,
-        });
-        if (!frameResponse.ok) throw new Error('A frame failed to save');
-        if (onProgress) onProgress(index + 1, frames);
-      }
-      const movie = await fetch(`/api/jobs/${job.id}/mp4?fps=${fps}`, { method: 'POST' });
-      if (!movie.ok) {
-        const detail = await movie.json().catch(() => ({ error: 'ffmpeg failed' }));
-        throw new Error(detail.error || 'ffmpeg failed');
-      }
-      return await movie.blob();
+      return await encodeMp4(graded, {
+        frames,
+        fps,
+        width,
+        height,
+        onProgress,
+        drawFrame: (index) => {
+          applyTime(Math.min(duration, index / fps));
+          gradeFrame(renderStill(width, height), graded);
+        },
+      });
     } finally {
       holdCamera = false;
     }
@@ -461,6 +631,9 @@ export function createStage(canvas, hooks) {
       pivot.add(sprite);
     }
 
+    const label = makeLabel(spec.name, spec.radius);
+    pivot.add(label);
+
     const item = addObject('sphere', spec.name, null, {
       mesh: pivot,
       visual: globe,
@@ -470,6 +643,7 @@ export function createStage(canvas, hooks) {
       spinner: globe,
       spinRate: spec.spinRate || 0,
     });
+    item.label = label;
     if (spec.distance > 0) {
       item.keys = circleKeys(ORBIT_SECONDS, spec.distance, 0, 16, {
         turns: spec.turns,
@@ -638,6 +812,7 @@ export function createStage(canvas, hooks) {
     ringColor: '#d2c3ae',
     material: lit(craterTexture('#d2c3ae', '#8d7b68'), 0.9),
   });
+  scene.add(belt(7.65, 8.2, '#9eb4c0', 420));
   addBody({
     name: 'Planet Nine',
     radius: 0.18,
@@ -670,6 +845,13 @@ export function createStage(canvas, hooks) {
     clearObjectKey,
     keyCamera,
     applyTime,
+    trackShot,
+    wideShot,
+    limbShot,
+    setNames,
+    setClipDuration,
+    captureFrame,
+    cameraState: cameraPose,
     setKeyLight: (value) => {
       key.intensity = value;
       emit();
