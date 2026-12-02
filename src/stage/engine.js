@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { clonePose, removeKey, sampleCameraKeys, sampleKeys, stretchKeys, upsertKey } from '../anim.js';
 import { gradeFrame } from './grade.js';
 import { leanForReveal, limbOffset } from './limb.js';
-import { loadPlanetMaps, roughnessFromSpecular } from './maps.js';
+import { loadPlanetMaps, ringDiscFromStrip, roughnessFromSpecular } from './maps.js';
 import { buildKeys } from './paths.js';
 import { addRingShadow, fresnelMaterial, nightMaterial } from './shaders.js';
 import { displayRadius } from './sizes.js';
@@ -658,11 +658,14 @@ export function createStage(canvas, hooks) {
     }
     const saturn = objects.find((entry) => entry.name === 'Saturn');
     if (saturn?.disk && maps.saturnRing) {
-      saturn.disk.material.map = maps.saturnRing;
-      saturn.disk.material.alphaMap = maps.saturnRing;
-      saturn.disk.material.color.set('#ffffff');
-      saturn.disk.material.transparent = true;
-      saturn.disk.material.needsUpdate = true;
+      const ring = ringDiscFromStrip(maps.saturnRing);
+      if (ring) {
+        saturn.disk.material.map = ring;
+        saturn.disk.material.alphaMap = null;
+        saturn.disk.material.color.set('#ffffff');
+        saturn.disk.material.transparent = true;
+        saturn.disk.material.needsUpdate = true;
+      }
     }
     if (maps.sky) {
       maps.sky.mapping = THREE.EquirectangularReflectionMapping;
