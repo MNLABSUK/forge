@@ -4,7 +4,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { clonePose, removeKey, sampleCameraKeys, sampleKeys, stretchKeys, upsertKey } from '../anim.js';
-import { encodeMp4 } from './encode.js';
 import { gradeFrame } from './grade.js';
 import { leanFor, limbOffset } from './limb.js';
 import { loadPlanetMaps, roughnessFromSpecular } from './maps.js';
@@ -846,6 +845,7 @@ export function createStage(canvas, hooks) {
   async function exportClip({ frames, fps, width, height, duration, onProgress }) {
     holdCamera = true;
     const graded = document.createElement('canvas');
+    const { encodeMp4 } = await import('./encode.js');
     try {
       return await encodeMp4(graded, {
         frames,
