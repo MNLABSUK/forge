@@ -1,9 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { circleKeys, clonePose, removeKey, sampleCameraKeys, sampleKeys, stretchKeys, upsertKey } from '../anim.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { clonePose, removeKey, sampleCameraKeys, sampleKeys, stretchKeys, upsertKey } from '../anim.js';
 import { encodeMp4 } from './encode.js';
 import { gradeFrame } from './grade.js';
 import { leanFor, limbOffset } from './limb.js';
+import { loadPlanetMaps, roughnessFromSpecular } from './maps.js';
+import { buildKeys } from './paths.js';
+import { addRingShadow, fresnelMaterial, nightMaterial } from './shaders.js';
+import { displayRadius } from './sizes.js';
 import {
   bandTexture,
   cloudTexture,
@@ -116,13 +123,20 @@ function makeLabel(name, radius) {
   canvas.width = 512;
   canvas.height = 128;
   const context = canvas.getContext('2d');
-  context.font = '600 64px Palatino, "Palatino Linotype", Georgia, serif';
   context.fillStyle = '#f6f1e6';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
   context.shadowColor = 'rgba(0, 0, 0, 0.7)';
   context.shadowBlur = 16;
-  context.fillText(name, 256, 64);
+  if (name === 'Planet Nine') {
+    context.font = '600 52px Palatino, "Palatino Linotype", Georgia, serif';
+    context.fillText('Planet Nine', 256, 44);
+    context.font = '400 28px Palatino, "Palatino Linotype", Georgia, serif';
+    context.fillText("artist's view", 256, 96);
+  } else {
+    context.font = '600 64px Palatino, "Palatino Linotype", Georgia, serif';
+    context.fillText(name, 256, 64);
+  }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -168,8 +182,13 @@ function applyPose(mesh, pose) {
   mesh.scale.set(pose.scale[0], pose.scale[1], pose.scale[2]);
 }
 
+function copyKeys(keys) {
+  return JSON.parse(JSON.stringify(keys || []));
+}
+
 export function createStage(canvas, hooks) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -183,8 +202,9 @@ export function createStage(canvas, hooks) {
 
   const controls = new OrbitControls(camera, canvas);
   controls.target.set(0, 0, 0);
-  controls.enableDamping = true;
-  controls.maxDistance = 36;
+  controls.enableDamping = !reducedMotion;
+  controls.autoRotate = false;
+  controls.maxDistance = 48;
   controls.minDistance = 0.5;
   controls.update();
   const homeCamera = {
@@ -194,11 +214,24 @@ export function createStage(canvas, hooks) {
     target: [controls.target.x, controls.target.y, controls.target.z],
   };
 
-  const rim = new THREE.AmbientLight('#9eb0c8', 0.55);
-  const key = new THREE.PointLight('#fff4df', 3.2, 0, 0);
-  scene.add(rim, key);
-  scene.add(starField());
-  scene.add(milkyWay());
+  const sunLight = new THREE.PointLight('#fff6e4', 34, 0, 2);
+  sunLight.position.set(0, 0, 0);
+  const key = new THREE.DirectionalLight('#fff4df', 0);
+  key.position.set(6, 3.2, 4);
+  const rim = new THREE.AmbientLight('#9eb0c8', 0.16);
+  scene.add(sunLight, key, rim);
+  const stars = starField();
+  const galaxy = milkyWay();
+  scene.add(stars, galaxy);
+
+  function makeComposer(gl) {
+    const composer = new EffectComposer(gl);
+    composer.addPass(new RenderPass(scene, camera));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.32, 0.38, 0.84));
+    return composer;
+  }
+
+  const composer = makeComposer(renderer);
 
   const objects = [];
   const helper = new THREE.BoxHelper(new THREE.Object3D(), '#e0a15a');
@@ -210,7 +243,13 @@ export function createStage(canvas, hooks) {
   let selectedId = null;
   let raf = 0;
   let exportRenderer = null;
+  let exportComposer = null;
   let holdCamera = false;
+  const scaleScratch = new THREE.Vector3();
+  let namesOn = false;
+  let orbitMode = 'cinematic';
+  let sizeMode = 'compressed';
+  let detail = '2k';
 
   function emit() {
     hooks.onChange(snapshot());
@@ -220,13 +259,22 @@ export function createStage(canvas, hooks) {
     return objects.find((item) => item.id === id) || null;
   }
 
+  function visibleObjects() {
+    return objects.filter((item) => !item.hidden);
+  }
+
   function snapshot() {
     return {
       selectedId,
       keyLight: key.intensity,
       rimLight: rim.intensity,
+      orbitMode,
+      sizeMode,
+      detail,
+      namesOn,
+      clipDuration,
       cameraKeys: cameraKeys.map((item) => item.t),
-      objects: objects.map((item) => ({
+      objects: visibleObjects().map((item) => ({
         id: item.id,
         name: item.name,
         type: item.type,
@@ -277,27 +325,47 @@ export function createStage(canvas, hooks) {
     return item;
   }
 
+  function hideItem(item) {
+    item.hidden = true;
+    item.root.visible = false;
+  }
+
+  function showItem(item) {
+    item.hidden = false;
+    item.root.visible = true;
+  }
+
+  function dropUserItem(item) {
+    item.root.removeFromParent();
+    if (item.label) {
+      item.label.material.map?.dispose();
+      item.label.material.dispose();
+    }
+    item.visual.geometry?.dispose();
+    item.visual.material?.dispose();
+    const index = objects.indexOf(item);
+    if (index >= 0) objects.splice(index, 1);
+  }
+
   function removeSelected() {
     const item = find(selectedId);
-    if (!item) return;
+    if (!item || item.hidden) return;
+    if (item.builtin) {
+      hideItem(item);
+      objects.forEach((entry) => {
+        if (entry !== item && item.root.contains(entry.root)) hideItem(entry);
+      });
+      select(visibleObjects().at(-1)?.id || null);
+      return;
+    }
     const drop = new Set([item]);
     item.root.traverse((node) => {
       objects.forEach((entry) => {
         if (entry.mesh === node || entry.visual === node || entry.root === node) drop.add(entry);
       });
     });
-    item.root.removeFromParent();
-    drop.forEach((entry) => {
-      if (entry.label) {
-        entry.label.material.map?.dispose();
-        entry.label.material.dispose();
-      }
-      entry.visual.geometry?.dispose();
-      entry.visual.material?.dispose();
-      const index = objects.indexOf(entry);
-      if (index >= 0) objects.splice(index, 1);
-    });
-    select(objects[objects.length - 1]?.id || null);
+    drop.forEach((entry) => dropUserItem(entry));
+    select(visibleObjects().at(-1)?.id || null);
   }
 
   function selected() {
@@ -391,8 +459,9 @@ export function createStage(canvas, hooks) {
   function trackShot(name, duration = ORBIT_SECONDS) {
     const item = objects.find((entry) => entry.name === name);
     if (!item) return false;
+    showItem(item);
     const span = Math.max(1, Number(duration) || ORBIT_SECONDS);
-    const bodyRadius = item.visual.geometry?.parameters?.radius || 0.2;
+    const bodyRadius = item.drawRadius || item.visual.geometry?.parameters?.radius || 0.2;
     const endRadius = Math.max(0.7, bodyRadius * 5.5);
     cameraKeys = [];
     const samples = 9;
@@ -418,9 +487,9 @@ export function createStage(canvas, hooks) {
   }
 
   function setNames(visible) {
-    const show = Boolean(visible);
+    namesOn = Boolean(visible);
     for (const entry of objects) {
-      if (entry.label) entry.label.visible = show;
+      if (entry.label) entry.label.visible = namesOn;
     }
     emit();
   }
@@ -440,8 +509,10 @@ export function createStage(canvas, hooks) {
     const item = objects.find((entry) => entry.name === 'Planet Nine');
     const sun = objects.find((entry) => entry.name === 'Sun');
     if (!item || !sun) return false;
+    showItem(item);
+    showItem(sun);
     const span = Math.max(1, Number(duration) || clipDuration);
-    const bodyRadius = item.visual.geometry?.parameters?.radius || 0.18;
+    const bodyRadius = item.drawRadius || item.visual.geometry?.parameters?.radius || 0.18;
     cameraKeys = [];
     const samples = 9;
     const keys = [];
@@ -469,6 +540,7 @@ export function createStage(canvas, hooks) {
     applyTime(0);
     select(item.id);
     helper.visible = false;
+    namesOn = false;
     for (const entry of objects) {
       if (entry.label) entry.label.visible = false;
     }
@@ -495,6 +567,212 @@ export function createStage(canvas, hooks) {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
+    composer.setSize(width, height);
+  }
+
+  function syncEllipse(item) {
+    if (!item.ellipse) return;
+    const real = orbitMode === 'real' && item.name !== 'Planet Nine';
+    if (item.circle) item.circle.visible = !real;
+    item.ellipse.visible = real;
+    if (!real) return;
+    const points = item.keys.map((key) => new THREE.Vector3(
+      key.pose.position[0],
+      key.pose.position[1],
+      key.pose.position[2],
+    ));
+    item.ellipse.geometry.dispose();
+    item.ellipse.geometry = new THREE.BufferGeometry().setFromPoints(points);
+  }
+
+  function applyBodySize(item) {
+    if (!item.artistic) return;
+    const radius = displayRadius(item.name, item.artistic.radius, sizeMode);
+    item.drawRadius = radius;
+    const factor = radius / item.artistic.radius;
+    item.visual.scale.setScalar(factor);
+    if (item.atmosphere) item.atmosphere.scale.setScalar(factor);
+    if (item.disk) item.disk.scale.setScalar(factor);
+    if (item.glow) item.glow.scale.set(radius * 2.8, radius * 2.8, 1);
+    if (item.label) {
+      item.label.position.y = radius * 1.9 + 0.06;
+      const width = Math.max(0.48, radius * 3.6);
+      item.label.scale.set(width, width * 0.25, 1);
+    }
+  }
+
+  function applyOrbitMode(mode) {
+    orbitMode = mode === 'real' ? 'real' : 'cinematic';
+    for (const item of objects) {
+      if (!item.builtin || !item.artistic || item.artistic.distance <= 0) continue;
+      const built = buildKeys(item.name, item.artistic, clipDuration, orbitMode);
+      item.keys = built.keys;
+      item.base = clonePose(built.keys[0].pose);
+      item.root.rotation.x = built.incline;
+      syncEllipse(item);
+      applyPose(item.mesh, item.keys[0].pose);
+    }
+  }
+
+  function applySizeMode(mode) {
+    sizeMode = mode === 'true' ? 'true' : 'compressed';
+    objects.forEach((item) => applyBodySize(item));
+  }
+
+  function paintMaps(maps) {
+    const use = (name, texture, extra = {}) => {
+      const item = objects.find((entry) => entry.name === name);
+      if (!item || !texture) return;
+      const material = item.visual.material;
+      if ('map' in material) material.map = texture;
+      if (material.color) material.color.set('#ffffff');
+      Object.assign(material, extra);
+      material.needsUpdate = true;
+    };
+    use('Sun', maps.sun);
+    use('Mercury', maps.mercury, { roughness: 0.92 });
+    use('Venus', maps.venus, { roughness: 0.55 });
+    use('Earth', maps.earthDay, { roughness: 1, metalness: 0.02 });
+    use('Moon', maps.moon, { roughness: 0.96 });
+    use('Mars', maps.mars, { roughness: 0.9 });
+    use('Jupiter', maps.jupiter, { roughness: 0.55 });
+    use('Saturn', maps.saturn, { roughness: 0.58 });
+    use('Uranus', maps.uranus, { roughness: 0.5 });
+    use('Neptune', maps.neptune, { roughness: 0.5 });
+    use('Pluto', maps.pluto, { roughness: 0.9 });
+    const earth = objects.find((entry) => entry.name === 'Earth');
+    if (earth && maps.earthNormal) {
+      earth.visual.material.normalMap = maps.earthNormal;
+      earth.visual.material.normalScale = new THREE.Vector2(0.7, 0.7);
+    }
+    if (earth && maps.earthSpecular) {
+      const roughness = roughnessFromSpecular(maps.earthSpecular);
+      if (roughness) earth.visual.material.roughnessMap = roughness;
+    }
+    if (earth && maps.earthNight && !earth.night) {
+      const night = new THREE.Mesh(
+        new THREE.SphereGeometry(earth.artistic.radius * 1.004, 64, 40),
+        nightMaterial(maps.earthNight),
+      );
+      earth.visual.add(night);
+      earth.night = night;
+    } else if (earth?.night && maps.earthNight) {
+      earth.night.material.uniforms.map.value = maps.earthNight;
+    }
+    if (earth?.clouds && maps.earthClouds) {
+      earth.clouds.material.map = maps.earthClouds;
+      earth.clouds.material.needsUpdate = true;
+    }
+    const saturn = objects.find((entry) => entry.name === 'Saturn');
+    if (saturn?.disk && maps.saturnRing) {
+      saturn.disk.material.map = maps.saturnRing;
+      saturn.disk.material.alphaMap = maps.saturnRing;
+      saturn.disk.material.color.set('#ffffff');
+      saturn.disk.material.transparent = true;
+      saturn.disk.material.needsUpdate = true;
+    }
+    if (maps.sky) {
+      maps.sky.mapping = THREE.EquirectangularReflectionMapping;
+      maps.sky.colorSpace = THREE.SRGBColorSpace;
+      scene.background = maps.sky;
+      stars.visible = false;
+      galaxy.visible = false;
+    }
+  }
+
+  async function setDetail(level) {
+    const next = level === '8k' ? '8k' : '2k';
+    detail = next;
+    const maps = await loadPlanetMaps(next);
+    paintMaps(maps);
+    emit();
+  }
+
+  function recordObject(item) {
+    return {
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      builtin: Boolean(item.builtin),
+      hidden: Boolean(item.hidden),
+      color: `#${item.visual.material.color.getHexString()}`,
+      roughness: item.visual.material.roughness ?? 0.5,
+      metalness: item.visual.material.metalness ?? 0,
+      keys: copyKeys(item.keys),
+      base: clonePose(item.base),
+    };
+  }
+
+  function writeSaved(item, saved) {
+    if (saved.color && item.visual.material.color) item.visual.material.color.set(saved.color);
+    if ('roughness' in item.visual.material && Number.isFinite(saved.roughness)) {
+      item.visual.material.roughness = saved.roughness;
+    }
+    if ('metalness' in item.visual.material && Number.isFinite(saved.metalness)) {
+      item.visual.material.metalness = saved.metalness;
+    }
+    item.keys = copyKeys(saved.keys);
+    item.base = saved.base ? clonePose(saved.base) : poseFromMesh(item.mesh);
+    if (item.builtin) {
+      if (saved.hidden) hideItem(item);
+      else showItem(item);
+      if (item.artistic) {
+        const built = item.artistic.distance > 0
+          ? buildKeys(item.name, item.artistic, clipDuration, orbitMode)
+          : null;
+        item.root.rotation.x = built ? built.incline : 0;
+        syncEllipse(item);
+      }
+    }
+    const pose = item.keys[0]?.pose || item.base;
+    if (pose) applyPose(item.mesh, pose);
+  }
+
+  function serialize() {
+    return {
+      version: 1,
+      clipDuration,
+      namesOn,
+      orbitMode,
+      sizeMode,
+      detail,
+      keyLight: key.intensity,
+      rimLight: rim.intensity,
+      cameraKeys: copyKeys(cameraKeys),
+      objects: objects.map(recordObject),
+    };
+  }
+
+  function restore(data) {
+    if (!data || data.version !== 1) return false;
+    clipDuration = Math.max(1, Number(data.clipDuration) || ORBIT_SECONDS);
+    orbitMode = data.orbitMode === 'real' ? 'real' : 'cinematic';
+    sizeMode = data.sizeMode === 'true' ? 'true' : 'compressed';
+    namesOn = Boolean(data.namesOn);
+    key.intensity = Number.isFinite(data.keyLight) ? data.keyLight : key.intensity;
+    rim.intensity = Number.isFinite(data.rimLight) ? data.rimLight : rim.intensity;
+    cameraKeys = copyKeys(data.cameraKeys);
+    const incoming = Array.isArray(data.objects) ? data.objects : [];
+    const userSaved = incoming.filter((entry) => !entry.builtin);
+    objects.filter((item) => !item.builtin).slice().forEach((item) => dropUserItem(item));
+    incoming.filter((entry) => entry.builtin).forEach((saved) => {
+      const item = objects.find((entry) => entry.builtin && entry.name === saved.name);
+      if (item) writeSaved(item, saved);
+    });
+    userSaved.forEach((saved) => {
+      const item = addObject(saved.type || 'sphere', saved.name, saved.base, { silent: true });
+      if (saved.id) {
+        item.id = saved.id;
+        const number = Number(String(saved.id).replace(/\D/g, ''));
+        if (number >= nextId) nextId = number + 1;
+      }
+      writeSaved(item, saved);
+    });
+    applySizeMode(sizeMode);
+    setNames(namesOn);
+    applyTime(0);
+    if (data.detail && data.detail !== detail) setDetail(data.detail);
+    return true;
   }
 
   const raycaster = new THREE.Raycaster();
@@ -510,9 +788,22 @@ export function createStage(canvas, hooks) {
     select(hits[0]?.object.userData.id || null);
   }
 
+  function updateRingShadows() {
+    for (const item of objects) {
+      if (!item.shadow || !item.disk) continue;
+      item.disk.updateWorldMatrix(true, false);
+      item.disk.getWorldPosition(item.shadow.uCenter.value);
+      item.disk.getWorldDirection(item.shadow.uNormal.value);
+      const factor = item.disk.getWorldScale(scaleScratch).x;
+      item.shadow.uInner.value = item.artistic.radius * 1.45 * factor;
+      item.shadow.uOuter.value = item.artistic.radius * 2.35 * factor;
+    }
+  }
+
   function tick() {
     if (!holdCamera) controls.update();
-    renderer.render(scene, camera);
+    updateRingShadows();
+    composer.render();
     raf = requestAnimationFrame(tick);
   }
 
@@ -527,12 +818,16 @@ export function createStage(canvas, hooks) {
       exportRenderer.outputColorSpace = THREE.SRGBColorSpace;
       exportRenderer.toneMapping = THREE.ACESFilmicToneMapping;
       exportRenderer.toneMappingExposure = renderer.toneMappingExposure;
+      exportRenderer.setPixelRatio(1);
+      exportComposer = makeComposer(exportRenderer);
     }
     const previousAspect = camera.aspect;
     exportRenderer.setSize(width, height, false);
+    exportComposer.setSize(width, height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    exportRenderer.render(scene, camera);
+    updateRingShadows();
+    exportComposer.render();
     camera.aspect = previousAspect;
     camera.updateProjectionMatrix();
     return exportRenderer.domElement;
@@ -571,7 +866,18 @@ export function createStage(canvas, hooks) {
   function addBody(spec) {
     const plane = new THREE.Group();
     plane.rotation.x = spec.inclination || 0;
-    if (spec.distance > 0) plane.add(orbitRing(spec.distance, spec.ringColor || '#cbb892'));
+    let circle = null;
+    if (spec.distance > 0) {
+      circle = orbitRing(spec.distance, spec.ringColor || '#cbb892');
+      plane.add(circle);
+    }
+    const ellipse = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: spec.ringColor || '#cbb892', transparent: true, opacity: 0.7 }),
+    );
+    ellipse.visible = false;
+    ellipse.frustumCulled = false;
+    if (spec.distance > 0) plane.add(ellipse);
 
     const pivot = new THREE.Group();
     plane.add(pivot);
@@ -583,8 +889,9 @@ export function createStage(canvas, hooks) {
     if (spec.axis) globe.rotation.z = spec.axis;
     pivot.add(globe);
 
+    let clouds = null;
     if (spec.clouds) {
-      globe.add(new THREE.Mesh(
+      clouds = new THREE.Mesh(
         new THREE.SphereGeometry(spec.radius * 1.035, 40, 28),
         new THREE.MeshStandardMaterial({
           map: spec.clouds,
@@ -593,33 +900,43 @@ export function createStage(canvas, hooks) {
           roughness: 1,
           metalness: 0,
         }),
-      ));
+      );
+      globe.add(clouds);
     }
+    let atmosphere = null;
     if (spec.atmosphere) {
-      pivot.add(new THREE.Mesh(
-        new THREE.SphereGeometry(spec.radius * 1.14, 32, 24),
-        new THREE.MeshBasicMaterial({
-          color: spec.atmosphere,
-          transparent: true,
-          opacity: 0.2,
-          side: THREE.BackSide,
-        }),
-      ));
+      const shell = spec.fresnel ? spec.radius * 1.045 : spec.radius * 1.14;
+      atmosphere = new THREE.Mesh(
+        new THREE.SphereGeometry(shell, 48, 32),
+        spec.fresnel
+          ? fresnelMaterial(spec.atmosphere)
+          : new THREE.MeshBasicMaterial({
+            color: spec.atmosphere,
+            transparent: true,
+            opacity: 0.2,
+            side: THREE.BackSide,
+          }),
+      );
+      pivot.add(atmosphere);
     }
+    let disk = null;
     if (spec.disk) {
-      const disk = new THREE.Mesh(
+      disk = new THREE.Mesh(
         new THREE.RingGeometry(spec.radius * 1.45, spec.radius * 2.35, 96),
-        new THREE.MeshBasicMaterial({
+        new THREE.MeshStandardMaterial({
           map: ringTexture(),
           color: '#f3e6c8',
           transparent: true,
           side: THREE.DoubleSide,
           depthWrite: false,
+          roughness: 0.8,
+          metalness: 0,
         }),
       );
       disk.rotation.x = -Math.PI / 2.35;
       pivot.add(disk);
     }
+    let glow = null;
     if (spec.glow) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
         map: glowTexture(),
@@ -627,8 +944,9 @@ export function createStage(canvas, hooks) {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }));
-      sprite.scale.set(spec.radius * 4.2, spec.radius * 4.2, 1);
+      sprite.scale.set(spec.radius * 2.8, spec.radius * 2.8, 1);
       pivot.add(sprite);
+      glow = sprite;
     }
 
     const label = makeLabel(spec.name, spec.radius);
@@ -644,11 +962,25 @@ export function createStage(canvas, hooks) {
       spinRate: spec.spinRate || 0,
     });
     item.label = label;
+    item.builtin = true;
+    item.artistic = {
+      radius: spec.radius,
+      distance: spec.distance,
+      turns: spec.turns,
+      phase: spec.phase || 0,
+      inclination: spec.inclination || 0,
+    };
+    item.drawRadius = spec.radius;
+    item.clouds = clouds;
+    item.atmosphere = atmosphere;
+    item.disk = disk;
+    item.glow = glow;
+    item.circle = circle;
+    item.ellipse = spec.distance > 0 ? ellipse : null;
+    item.shadow = spec.ringShadow ? addRingShadow(spec.material) : null;
     if (spec.distance > 0) {
-      item.keys = circleKeys(ORBIT_SECONDS, spec.distance, 0, 16, {
-        turns: spec.turns,
-        phase: spec.phase || 0,
-      });
+      const built = buildKeys(spec.name, item.artistic, ORBIT_SECONDS, 'cinematic');
+      item.keys = built.keys;
       applyPose(item.mesh, item.keys[0].pose);
       item.base = clonePose(item.keys[0].pose);
     }
@@ -708,7 +1040,8 @@ export function createStage(canvas, hooks) {
     phase: 0.35,
     inclination: 0.02,
     spinRate: 0.9,
-    atmosphere: '#79b6ff',
+    atmosphere: '#8ec8ff',
+    fresnel: true,
     clouds: cloudTexture(),
     ringColor: '#9ec4ea',
     segments: 64,
@@ -768,6 +1101,7 @@ export function createStage(canvas, hooks) {
     inclination: 0.1,
     spinRate: 1.4,
     disk: true,
+    ringShadow: true,
     ringColor: '#ead7b0',
     segments: 56,
     material: lit(bandTexture([
@@ -821,11 +1155,17 @@ export function createStage(canvas, hooks) {
     phase: 4.2,
     inclination: 0.28,
     spinRate: 0.55,
+    atmosphere: '#9fd4e0',
+    fresnel: true,
     ringColor: '#7eb8c4',
     material: lit(iceTexture('#143e48'), 0.4),
   });
 
   select(earth.item.id);
+  loadPlanetMaps('2k').then((maps) => {
+    paintMaps(maps);
+    emit();
+  });
   canvas.addEventListener('pointerdown', onPointerDown);
   resize();
   tick();
@@ -860,6 +1200,18 @@ export function createStage(canvas, hooks) {
       rim.intensity = value;
       emit();
     },
+    setOrbitMode: (mode) => {
+      applyOrbitMode(mode);
+      applyTime(0);
+      emit();
+    },
+    setSizeMode: (mode) => {
+      applySizeMode(mode);
+      emit();
+    },
+    setDetail,
+    serialize,
+    restore,
     exportClip,
     bodyPosition(name, time) {
       applyTime(time);
@@ -876,7 +1228,9 @@ export function createStage(canvas, hooks) {
       resizeObserver.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
       controls.dispose();
+      composer.dispose();
       renderer.dispose();
+      exportComposer?.dispose();
       exportRenderer?.dispose();
     },
   };

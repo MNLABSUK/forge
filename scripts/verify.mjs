@@ -152,13 +152,14 @@ if (exportResult.type !== 'video/mp4' || exportResult.size < 1000) {
 }
 
 await page.click('button::-p-text(Scale)');
+await page.waitForFunction(() => document.body.innerText.includes('this browser'));
 const scaleCopy = await page.evaluate(() => document.body.innerText);
 if (scaleCopy.includes('on this Mac')) throw new Error('mac-only copy is still showing');
 if (!scaleCopy.includes('this browser')) throw new Error(`browser copy missing: ${scaleCopy}`);
 await page.click('button::-p-text(Stage)');
 await page.click('button::-p-text(Use in Scale)');
 await page.waitForFunction(() => document.body.innerText.includes('720 × 1280'));
-const input = await page.waitForSelector('input[type=file]');
+const input = await page.waitForSelector('#scale-file');
 await input.uploadFile(`${shotDir}/in.png`);
 await page.waitForFunction(() => document.body.innerText.includes('64 × 64'));
 await page.click('button::-p-text(Enlarge)');

@@ -1,13 +1,21 @@
-import { useState } from 'react';
-import { ScaleView } from './scale/ScaleView.jsx';
+import { lazy, Suspense, useState } from 'react';
 import { StageView } from './stage/StageView.jsx';
+
+const ScaleView = lazy(() => import('./scale/ScaleView.jsx').then((mod) => ({ default: mod.ScaleView })));
 
 export function App() {
   const [tool, setTool] = useState('stage');
   const [frame, setFrame] = useState(null);
+  const [scaleUsed, setScaleUsed] = useState(false);
+
+  function openScale() {
+    setScaleUsed(true);
+    setTool('scale');
+  }
 
   function useInScale(file) {
     setFrame({ file, id: Date.now() });
+    setScaleUsed(true);
     setTool('scale');
   }
 
@@ -19,10 +27,10 @@ export function App() {
           <small>Stage and Scale</small>
         </div>
         <nav>
-          <button type="button" className={tool === 'stage' ? 'is-on' : ''} onClick={() => setTool('stage')}>
+          <button type="button" className={tool === 'stage' ? 'is-on' : ''} aria-label="Stage" aria-pressed={tool === 'stage'} onClick={() => setTool('stage')}>
             Stage
           </button>
-          <button type="button" className={tool === 'scale' ? 'is-on' : ''} onClick={() => setTool('scale')}>
+          <button type="button" className={tool === 'scale' ? 'is-on' : ''} aria-label="Scale" aria-pressed={tool === 'scale'} onClick={openScale}>
             Scale
           </button>
         </nav>
@@ -31,7 +39,11 @@ export function App() {
         <StageView onUseInScale={useInScale} />
       </div>
       <div className="tool" hidden={tool !== 'scale'}>
-        <ScaleView incoming={frame} />
+        {scaleUsed ? (
+          <Suspense fallback={<p className="status" role="status">Loading Scale…</p>}>
+            <ScaleView incoming={frame} />
+          </Suspense>
+        ) : null}
       </div>
     </div>
   );

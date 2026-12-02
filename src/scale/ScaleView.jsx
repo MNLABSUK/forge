@@ -228,8 +228,12 @@ export function ScaleView({ incoming }) {
               min="0"
               max="100"
               value={split}
-              onChange={(event) => setSplit(Number(event.target.value))}
+              role="slider"
               aria-label="Before and after"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={split}
+              onChange={(event) => setSplit(Number(event.target.value))}
             />
           </div>
         ) : sourceUrl ? (
@@ -245,9 +249,11 @@ export function ScaleView({ incoming }) {
       <div className="scale-bar">
         <input
           ref={inputRef}
+          id="scale-file"
           type="file"
           accept="image/*"
           hidden
+          aria-label="Choose a photo"
           onChange={(event) => takeFile(event.target.files?.[0])}
         />
         <button type="button" onClick={() => inputRef.current?.click()}>
@@ -311,7 +317,7 @@ export function ScaleView({ incoming }) {
         >
           Download
         </button>
-        <span className="status">{note}</span>
+        <span className="status" role="status" aria-live="polite">{note}</span>
       </div>
     </div>
   );

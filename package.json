@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node server.mjs",
     "build": "vite build",
-    "test": "node src/anim.test.mjs && node src/stage/limb.test.mjs && node src/scale/plan.test.mjs && node src/scale/denoise.test.mjs"
+    "test": "node src/anim.test.mjs && node src/stage/kepler.test.mjs && node src/stage/paths.test.mjs && node src/stage/limb.test.mjs && node src/scale/plan.test.mjs && node src/scale/denoise.test.mjs"
   },
   "dependencies": {
     "@tensorflow/tfjs": "4.11.0",
