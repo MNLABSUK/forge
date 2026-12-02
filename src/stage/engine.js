@@ -5,7 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { clonePose, removeKey, sampleCameraKeys, sampleKeys, stretchKeys, upsertKey } from '../anim.js';
 import { gradeFrame } from './grade.js';
-import { leanFor, limbOffset } from './limb.js';
+import { leanForReveal, limbOffset } from './limb.js';
 import { loadPlanetMaps, roughnessFromSpecular } from './maps.js';
 import { buildKeys } from './paths.js';
 import { addRingShadow, fresnelMaterial, nightMaterial } from './shaders.js';
@@ -143,9 +143,8 @@ function makeLabel(name, radius) {
     transparent: true,
     depthWrite: false,
   }));
-  const width = Math.max(0.48, radius * 3.6);
-  sprite.scale.set(width, width * 0.25, 1);
-  sprite.position.y = radius * 1.9 + 0.06;
+  sprite.scale.set(0.7, 0.175, 1);
+  sprite.position.y = radius * 1.45 + 0.08;
   sprite.visible = false;
   sprite.userData.forgeLabel = true;
   return sprite;
@@ -520,9 +519,9 @@ export function createStage(canvas, hooks) {
       applyTime(u * span);
       const planet = worldTarget(item);
       const sunPos = worldTarget(sun);
-      const distance = 1.85 + (1.22 - 1.85) * u;
-      const alpha = Math.asin(Math.min(0.9, bodyRadius / distance));
-      const lean = leanFor(planet, sunPos, distance, alpha * (0.4 + 0.72 * u));
+      const distance = 1.5 + (1.12 - 1.5) * u;
+      const sunRadius = sun.drawRadius || 0.62;
+      const lean = leanForReveal(planet, sunPos, distance, bodyRadius, sunRadius, u);
       const offset = limbOffset(planet, sunPos, distance, lean);
       const spherical = new THREE.Spherical().setFromVector3(new THREE.Vector3(offset[0], offset[1], offset[2]));
       keys.push({
@@ -593,11 +592,6 @@ export function createStage(canvas, hooks) {
     if (item.atmosphere) item.atmosphere.scale.setScalar(factor);
     if (item.disk) item.disk.scale.setScalar(factor);
     if (item.glow) item.glow.scale.set(radius * 2.8, radius * 2.8, 1);
-    if (item.label) {
-      item.label.position.y = radius * 1.9 + 0.06;
-      const width = Math.max(0.48, radius * 3.6);
-      item.label.scale.set(width, width * 0.25, 1);
-    }
   }
 
   function applyOrbitMode(mode) {
@@ -787,6 +781,35 @@ export function createStage(canvas, hooks) {
     select(hits[0]?.object.userData.id || null);
   }
 
+  const bodyPoint = new THREE.Vector3();
+
+  // Orbit rings are thin at the wide distance and become pale bands once the
+  // camera is close enough to see a planet fill the frame.
+  function fadeOrbits() {
+    const dist = controls.getDistance();
+    const fade = THREE.MathUtils.smoothstep(dist, 2, 5.5);
+    for (const item of objects) {
+      if (item.circle) item.circle.material.opacity = 0.55 * fade;
+      if (item.ellipse) item.ellipse.material.opacity = 0.7 * fade;
+    }
+  }
+
+  // One screen size for every name. The Sun used to scale with its radius.
+  function placeLabels() {
+    const targetDist = Math.max(0.4, controls.getDistance());
+    const base = targetDist * 0.075;
+    for (const item of objects) {
+      if (!item.label) continue;
+      item.visual.getWorldPosition(bodyPoint);
+      const depth = Math.max(0.4, camera.position.distanceTo(bodyPoint));
+      const width = Math.max(0.08, base * (depth / targetDist));
+      const w = item.name === 'Planet Nine' ? width * 1.28 : width;
+      item.label.scale.set(w, w * 0.25, 1);
+      const radius = item.drawRadius || item.artistic?.radius || 0.2;
+      item.label.position.y = radius * 1.45 + w * 0.16;
+    }
+  }
+
   function updateRingShadows() {
     for (const item of objects) {
       if (!item.shadow || !item.disk) continue;
@@ -801,6 +824,8 @@ export function createStage(canvas, hooks) {
 
   function tick() {
     if (!holdCamera) controls.update();
+    fadeOrbits();
+    placeLabels();
     updateRingShadows();
     composer.render();
     raf = requestAnimationFrame(tick);
@@ -825,6 +850,8 @@ export function createStage(canvas, hooks) {
     exportComposer.setSize(width, height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    fadeOrbits();
+    placeLabels();
     updateRingShadows();
     exportComposer.render();
     camera.aspect = previousAspect;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { angleBetween, leanFor, limbOffset } from './limb.js';
+import { angleBetween, leanForReveal, limbOffset, sunHalfAngle, visibleSun } from './limb.js';
 
 function close(a, b, eps = 1e-4) {
   assert.ok(Math.abs(a - b) < eps, `expected ${b}, got ${a}`);
@@ -8,25 +8,26 @@ function close(a, b, eps = 1e-4) {
 
 const planet = [8, 0.2, 1];
 const sun = [0, 0, 0];
-const distance = 1.4;
-const alpha = Math.asin(0.18 / distance);
+const planetRadius = 0.18;
+const sunRadius = 0.62;
 
-const hiddenLean = leanFor(planet, sun, distance, alpha * 0.45);
-const shownLean = leanFor(planet, sun, distance, alpha * 1.12);
-
-function gap(lean) {
+function measure(distance, lean) {
   const offset = limbOffset(planet, sun, distance, lean);
   const camera = [planet[0] + offset[0], planet[1] + offset[1], planet[2] + offset[2]];
-  return angleBetween(camera, planet, sun);
+  const separation = angleBetween(camera, planet, sun);
+  const alpha = Math.asin(planetRadius / distance);
+  const beta = sunHalfAngle(camera, sun, sunRadius);
+  return visibleSun(separation, alpha, beta);
 }
 
-const hidden = gap(hiddenLean);
-const shown = gap(shownLean);
-assert.ok(hidden < alpha, `sun should start behind the planet (${hidden} vs ${alpha})`);
-assert.ok(shown > alpha, `sun should clear the limb (${shown} vs ${alpha})`);
-assert.ok(shown < alpha + 0.08, `sun should stay on the limb (${shown})`);
+for (const distance of [1.5, 1.12]) {
+  const hidden = measure(distance, leanForReveal(planet, sun, distance, planetRadius, sunRadius, 0));
+  const peek = measure(distance, leanForReveal(planet, sun, distance, planetRadius, sunRadius, 1));
+  assert.ok(hidden < 0, `sun should start hidden at ${distance} (${hidden})`);
+  assert.ok(peek > 0.12 && peek < 0.34, `sun should peek at ${distance} (${peek})`);
+}
 
-const offset = limbOffset(planet, sun, distance, shownLean);
+const offset = limbOffset(planet, sun, 1.12, leanForReveal(planet, sun, 1.12, planetRadius, sunRadius, 1));
 const spherical = new THREE.Spherical().setFromVector3(new THREE.Vector3(offset[0], offset[1], offset[2]));
 const back = new THREE.Vector3().setFromSpherical(spherical);
 close(back.x, offset[0]);

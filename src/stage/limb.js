@@ -41,15 +41,36 @@ export function limbOffset(planet, sun, distance, lean) {
   return scale(dir, distance);
 }
 
-export function leanFor(planet, sun, distance, target) {
+export function sunHalfAngle(camera, sun, sunRadius) {
+  const dist = Math.hypot(sun[0] - camera[0], sun[1] - camera[1], sun[2] - camera[2]);
+  return Math.asin(Math.min(0.92, sunRadius / Math.max(dist, sunRadius + 1e-4)));
+}
+
+// reveal 0 hides the whole Sun disk behind the planet.
+// reveal 1 lets a thin slice of that disk clear the limb.
+export function limbSeparation(alpha, beta, reveal) {
+  const margin = Math.max(0.01, beta * 0.25);
+  const hidden = alpha - beta - margin;
+  const peek = alpha - beta * 0.6;
+  const t = Math.min(1, Math.max(0, reveal));
+  return hidden + (peek - hidden) * t;
+}
+
+export function visibleSun(separation, alpha, beta) {
+  return (separation + beta - alpha) / (2 * beta);
+}
+
+export function leanForReveal(planet, sun, distance, planetRadius, sunRadius, reveal) {
+  const alpha = Math.asin(Math.min(0.9, planetRadius / Math.max(distance, planetRadius + 1e-4)));
   let lo = 0;
-  let hi = 1.2;
-  for (let step = 0; step < 22; step += 1) {
+  let hi = 1.15;
+  for (let step = 0; step < 24; step += 1) {
     const mid = (lo + hi) / 2;
     const offset = limbOffset(planet, sun, distance, mid);
     const camera = add(planet, offset);
-    const gap = angleBetween(camera, planet, sun);
-    if (gap < target) lo = mid;
+    const separation = angleBetween(camera, planet, sun);
+    const beta = sunHalfAngle(camera, sun, sunRadius);
+    if (separation < limbSeparation(alpha, beta, reveal)) lo = mid;
     else hi = mid;
   }
   return (lo + hi) / 2;

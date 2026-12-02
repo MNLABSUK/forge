@@ -100,9 +100,13 @@ const limb = await page.evaluate(() => {
     const planetDist = Math.hypot(...toPlanet);
     const sunDist = Math.hypot(...toSun);
     const dot = (toPlanet[0] * toSun[0] + toPlanet[1] * toSun[1] + toPlanet[2] * toSun[2]) / (planetDist * sunDist);
+    const separation = Math.acos(Math.min(1, Math.max(-1, dot)));
+    const alpha = Math.asin(0.18 / planetDist);
+    const beta = Math.asin(Math.min(0.9, 0.62 / sunDist));
     return {
-      separation: Math.acos(Math.min(1, Math.max(-1, dot))),
-      alpha: Math.asin(0.18 / planetDist),
+      separation,
+      alpha,
+      visible: (separation + beta - alpha) / (2 * beta),
     };
   }
   return {
@@ -112,8 +116,8 @@ const limb = await page.evaluate(() => {
   };
 });
 if (limb.stretch > 0.05) throw new Error(`clip stretch moved Mars: ${JSON.stringify(limb)}`);
-if (!(limb.start.separation < limb.start.alpha)) throw new Error(`sun was not hidden: ${JSON.stringify(limb)}`);
-if (!(limb.end.separation > limb.end.alpha && limb.end.separation < limb.end.alpha + 0.12)) {
+if (!(limb.start.visible < 0.02)) throw new Error(`sun was not hidden: ${JSON.stringify(limb)}`);
+if (!(limb.end.visible > 0.1 && limb.end.visible < 0.4)) {
   throw new Error(`sun missed the limb: ${JSON.stringify(limb)}`);
 }
 await page.screenshot({ path: `${shotDir}/limb.png` });
